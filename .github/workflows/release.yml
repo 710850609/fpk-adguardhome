@@ -51,113 +51,62 @@ jobs:
           echo "prerelease=$PRE" >> $GITHUB_OUTPUT
           echo "prerelease: ${PRE}"
 
-  # 所有架构都使用 Docker 在 x86 上构建
+  # 交叉构建：主程序为官方预编译二进制，Python 依赖通过 pip download --platform 拉取目标架构 wheel，
+  # 无需 Docker/QEMU，直接在 ubuntu-latest 上原生构建
   build-arch:
     needs: 
       - setup
-    runs-on: ubuntu-latest  # 所有架构都在 x86 上运行
+    runs-on: ubuntu-latest
     outputs:
       release_version: ${{ steps.release-info.outputs.release_version }}
     strategy:
       matrix:
-        include:
-          - arch: x86
-            docker_image: "amd64/python:3.11"
-            platform: "linux/amd64"
-          - arch: arm
-            # build.sh 脚本可以交叉编译
-            docker_image: "amd64/python:3.11"
-            platform: "linux/amd64"
-            # docker_image: "arm64v8/python:3.11"
-            # platform: "linux/arm64/v8"
+        arch: [amd64, aarch64]
+    env:
+      PRERELEASE: ${{ needs.setup.outputs.prerelease }}
     
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup QEMU for ARM emulation
-        uses: docker/setup-qemu-action@v3
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
-          platforms: ${{ matrix.platform }}
+          python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Create Docker build script
+      - name: Install build dependencies
         run: |
-          cat > docker-build.sh << 'EOF'
-          #!/bin/bash
-          set -e
-          echo "开始在容器内构建..."
-          # echo "当前架构: $(uname -m)"
-          echo "Python 版本: $(python3 --version)"
-          echo "当前目录$(pwd)"
-          echo "当前资源$(ls -la)"
-          
-          # 更新系统并安装依赖
-          apt-get update
-          apt-get install -y \
-            rsync \
-            jq \
-            python3-pip
-          
-          # 执行构建脚本
-          chmod +x ./fnpack.sh 2>/dev/null || true
-          chmod +x ./build.sh 2>/dev/null || true
-          ./build.sh build_pre="${PRERELEASE}" arch="${ARCH}" build_all="true" download_proxy_url="" 2>/dev/null || true      
-          
-          # 验证构建结果
-          echo "构建后目录内容: $(pwd)"
-          echo "$(ls -lh)"
-          FPK_FILE=$(ls *.fpk 2>/dev/null | head -1)
-          if [ -z "$FPK_FILE" ]; then
-            echo "错误：未找到.fpk文件"
-            ls -la
+          sudo apt-get update
+          sudo apt-get install -y rsync jq
+
+      - name: Decode signing certs  # 从 GitHub Secrets 解码 fnOS 签名证书
+        env:
+          FN_DEVELOPER_KEY_BASE64: ${{ secrets.FN_DEVELOPER_KEY_BASE64 }}
+          FN_DEVELOPER_CRT_BASE64: ${{ secrets.FN_DEVELOPER_CRT_BASE64 }}
+        run: |
+          if [ -n "$FN_DEVELOPER_KEY_BASE64" ] && [ -n "$FN_DEVELOPER_CRT_BASE64" ]; then
+            echo "$FN_DEVELOPER_KEY_BASE64" | base64 -d > developer.key
+            echo "$FN_DEVELOPER_CRT_BASE64" | base64 -d > developer.crt
+            echo "签名证书解码完成"
+          else
+            echo "错误：未配置 FN_DEVELOPER_KEY_BASE64 / FN_DEVELOPER_CRT_BASE64 secret"
             exit 1
           fi
-          
-          echo "构建完成: $FPK_FILE"
-          EOF
-          
-          chmod +x docker-build.sh
 
-      - name: Build in Docker container
+      - name: Build
         run: |
-          echo "使用 Docker 构建 ${{ matrix.arch }} 架构"
-          
-          # 清理之前的构建文件
-          rm -f *.fpk 2>/dev/null || true
-          rm -rf release 2>/dev/null || true
-
-          # 运行 Docker 构建
-          docker run --rm \
-            --platform ${{ matrix.platform }} \
-            -e "PRERELEASE=${{ needs.setup.outputs.prerelease }}" \
-            -e "ARCH=${{ matrix.arch }}" \
-            -v "$PWD:/workspace" \
-            -w /workspace \
-            ${{ matrix.docker_image }} \
-            /bin/bash -c "
-              cd /workspace
-              ./docker-build.sh
-              
-              # 复制构建产物到宿主机可访问的位置
-              mkdir -p /output
-              FPK_FILE=\$(ls *.fpk 2>/dev/null | head -1)
-              if [ -n \"\$FPK_FILE\" ]; then
-                cp \"\$FPK_FILE\" /output/
-                echo \"已复制产物: \$FPK_FILE\"
-              else
-                echo '错误：未找到构建产物'
-                exit 1
-              fi
-            "
+          echo "开始构建 ${{ matrix.arch }} 架构"
+          chmod +x ./fnpack.sh ./build.sh
+          ./build.sh build_pre="${PRERELEASE}" arch="${{ matrix.arch }}" \
+            build_all="true" download_proxy_url=""
+          echo "构建后目录内容:"
+          ls -lh
 
       - name: Prepare artifact
         run: |
           echo "准备 ${{ matrix.arch }} 架构的产物"
           
-          FPK_FILE=$(ls *.fpk 2>/dev/null | head -1)
+          FPK_FILE=$(ls AdGuardHome-*.fpk 2>/dev/null | head -1)
           if [ -z "$FPK_FILE" ]; then
             echo "错误：未找到.fpk文件"
             ls -la
@@ -167,15 +116,6 @@ jobs:
           mkdir -p release
           cp "$FPK_FILE" "release/$FPK_FILE"
           echo "准备完成: $FPK_FILE"
-          # if [ "${{ needs.setup.outputs.prerelease }}" == "true" ]; then
-          #   cp "$FPK_FILE" "release/$FPK_FILE"
-          #   echo "准备完成: $FPK_FILE"
-          # else
-          #   # 正式版去除版本号
-          #   NEW_FPK_NAME="AdGuardHome-${{ matrix.arch }}.fpk"
-          #   cp "$FPK_FILE" "release/$NEW_FPK_NAME"
-          #   echo "准备完成: $NEW_FPK_NAME"
-          # fi
 
       - name: Get Release Info
         id: release-info
@@ -218,7 +158,7 @@ jobs:
 
       - name: Cleanup
         run: |
-          rm -rf output release *.fpk docker-build.sh 2>/dev/null || true
+          rm -rf release *.fpk 2>/dev/null || true
 
   create-release:
     needs: 
@@ -233,13 +173,13 @@ jobs:
       - name: Download amd64 artifact
         uses: actions/download-artifact@v4
         with:
-          name: fpk-x86
+          name: fpk-amd64
           path: combined-release
 
-      - name: Download arm64 artifact
+      - name: Download aarch64 artifact
         uses: actions/download-artifact@v4
         with:
-          name: fpk-arm
+          name: fpk-aarch64
           path: combined-release
 
       - name: Download release_notes
@@ -281,8 +221,8 @@ jobs:
             --repo "710850609/FnDepot" \
             -f app_name="AdGuardHome" \
             -f new_version="$new_version" \
-            -f download_url_amd64="https://github.com/710850609/fpk-adguardhome/releases/download/$new_version/AdGuardHome-$new_version-x86.fpk" \
-            -f download_url_aarch64="https://github.com/710850609/fpk-adguardhome/releases/download/$new_version/AdGuardHome-$new_version-arm.fpk" \
+            -f download_url_amd64="https://github.com/710850609/fpk-adguardhome/releases/download/$new_version/AdGuardHome-$new_version-amd64.fpk" \
+            -f download_url_aarch64="https://github.com/710850609/fpk-adguardhome/releases/download/$new_version/AdGuardHome-$new_version-aarch64.fpk" \
             -f changelog="$changelog"
         env:
           GH_TOKEN: ${{ secrets.FNDEPOT_TOKEN }}

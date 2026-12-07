@@ -2,7 +2,7 @@ build_version=15
 adh_version=$(curl -s https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest | jq -r .tag_name | sed 's/^v//')
 echo "最新AdGuardHome版本: $adh_version"
 bin_file="AdGuardHome/app/bin/AdGuardHome"
-
+fnpack_url="https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64"
 
 declare -A PARAMS
 
@@ -10,8 +10,8 @@ declare -A PARAMS
 PARAMS[build_all]="false"
 PARAMS[build_pre]="false"
 PARAMS[download_proxy_url]="https://gh.llkk.cc"
-# x86 arm
-PARAMS[arch]="x86"
+# amd64 aarch64
+PARAMS[arch]="amd64"
 
 # 解析 key=value 格式的参数
 for arg in "$@"; do
@@ -40,19 +40,20 @@ echo "build_all: ${build_all}"
 echo "build_pre: ${build_pre}"
 echo "download_proxy_url: ${download_proxy_url}"
 echo "arch: ${arch}"
+echo "fnpack_url: ${fnpack_url}"
 
 
-# platform 取值 x86, arm, risc-v, all
+# arch 参数使用标准命名 amd64/aarch64；manifest 的 platform 字段沿用 FnPack 约定 x86/arm/risc-v
 platform="all"
 py_platform="unknown"
 os_min_version="1.0.0"
 adg_arch_type="unknown"
-if [ "${arch}" == "x86" ]; then
+if [ "${arch}" == "amd64" ]; then
     platform="x86"
     py_platform="manylinux_2_34_x86_64"
     os_min_version="1.1.8"
     adg_arch_type="linux_amd64"
-elif [ "${arch}" == "arm" ]; then
+elif [ "${arch}" == "aarch64" ]; then
     platform="arm"
     py_platform="manylinux_2_34_aarch64"
     os_min_version="1.0.2"
@@ -63,7 +64,7 @@ elif [ "${arch}" == "risc-v" ]; then
     echo "AdGuardHome不支持riscv64"
     return 1
 else
-    echo "不支持的 arch 参数： ${arch}，仅支持 x86, arm, risc-v"
+    echo "不支持的 arch 参数： ${arch}，仅支持 amd64, aarch64, risc-v"
     return 1
 fi
 echo "设置 platform 为: ${platform}"
@@ -131,8 +132,9 @@ rm -rf  "${app_script_path}"
 rsync -a --exclude='.venv'  script/  "${app_script_path}"
 
 fpk_version="${adh_version}-${build_version}"
-if [ "$build_pre" == 'true' ];then 
-    cur_time=$(date +"%Y%m%d%H%M%S")
+if [ "$build_pre" == 'true' ];then
+    # 追加修订号 r：分钟级时间戳取后 6 位（实测 999999 可过、8 位报错，保守限制在 6 位内）
+    cur_time=$(( $(date +%s) / 60 % 1000000 ))
     echo "当前时间：$cur_time"
     fpk_version="${fpk_version}-${cur_time}"
 fi
@@ -153,13 +155,25 @@ echo "设置 manifest 的 os_min_version 为: ${os_min_version}"
 # echo "更新upgrade向导中的AdGuardHome版本号为: ${adh_version}"
 
 echo "开始打包 AdGuardHome.fpk"
-if command -v fnpack >/dev/null 2>&1; then
-    echo "使用系统已安装的 fnpack $(fnpack | grep Version) 进行打包"
-    fnpack build --directory AdGuardHome/ || { echo "打包失败"; exit 1; }
-else
-    echo "使用本地 fnpack 脚本进行打包"
-    ./fnpack.sh build --directory AdGuardHome || { echo "打包失败"; exit 1; }
+# 检查签名证书与密钥文件是否存在，缺失则中止
+if [ ! -f "./developer.key" ] || [ ! -f "./developer.crt" ]; then
+    echo "错误：缺少签名文件 ./developer.key 或 ./developer.crt"
+    exit 1
 fi
+
+# 当前目录没有 fnpack 可执行文件时，下载并重命名为 fnpack
+if [ ! -x "./fnpack" ]; then
+    echo "未找到本地 fnpack，开始下载: ${fnpack_url}"
+    wget -O "fnpack" "${fnpack_url}"
+    if [ ! -f "./fnpack" ]; then
+        echo "下载 fnpack 失败"
+        exit 1
+    fi
+    chmod +x "./fnpack"
+fi
+
+# 导入签名证书
+./fnpack cert import -key ./developer.key -crt ./developer.crt
 
 fpk_name="AdGuardHome-${fpk_version}-${arch}.fpk"
 rm -f "${fpk_name}"
