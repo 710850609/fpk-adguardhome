@@ -1,4 +1,4 @@
-build_version=15
+build_version=16
 adh_version=$(curl -s https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest | jq -r .tag_name | sed 's/^v//')
 echo "最新AdGuardHome版本: $adh_version"
 bin_file="AdGuardHome/app/bin/AdGuardHome"
@@ -9,7 +9,7 @@ declare -A PARAMS
 # 默认值
 PARAMS[build_all]="false"
 PARAMS[build_pre]="false"
-PARAMS[download_proxy_url]="https://gh.llkk.cc"
+#PARAMS[download_proxy_url]="https://gh.llkk.cc"
 # amd64 aarch64
 PARAMS[arch]="amd64"
 
@@ -175,7 +175,15 @@ fi
 # 导入签名证书
 ./fnpack cert import -key ./developer.key -crt ./developer.crt
 
+# 打包生成 AdGuardHome.fpk（appname 即产物文件名）
+./fnpack build --directory AdGuardHome/ || { echo "打包失败"; exit 1; }
+
 fpk_name="AdGuardHome-${fpk_version}-${arch}.fpk"
 rm -f "${fpk_name}"
+if [ ! -f "AdGuardHome.fpk" ]; then
+    echo "错误：未生成 AdGuardHome.fpk"
+    ls -la
+    exit 1
+fi
 mv AdGuardHome.fpk "${fpk_name}"
 echo "打包完成: ${fpk_name}"
