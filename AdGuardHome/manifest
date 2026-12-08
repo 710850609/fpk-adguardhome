@@ -13,4 +13,4 @@ desktop_uidir         = ui
 desktop_applaunchname = AdGuardHome.Application
 service_port          = 53
 checkport             = false
-changelog             = 去除自定义使用AdGuardHome版本，规避升级不成功问题
+changelog             = 升级 AdGuardHome 版本
